@@ -1,0 +1,75 @@
+name: Build and publish Clockwild
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Clockwild-source.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: clockwild-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve pinned Keatland shared code
+        uses: actions/checkout@v4
+        with:
+          repository: keatbmc-prog/keatland
+          ref: 93f61efd49c95b3d9f78c6ae83612d4773455a8f
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore original Clockwild source
+        run: |
+          unzip -t Clockwild-source.zip
+          unzip -o Clockwild-source.zip 'clockwild/*' 'src/zones/clockwild/*' -d base
+          sed -i 's|<a href="../">Open Keatland</a>|<a href="https://github.com/keatbmc-prog/keatland">Keatland repository</a>|' base/clockwild/index.html
+      - name: Compile standalone Clockwild
+        working-directory: base
+        run: |
+          npm ci --no-audit --no-fund
+          cat > clockwild.deploy.config.mjs <<'EOF'
+          import { defineConfig } from 'vite';
+          import { fileURLToPath } from 'node:url';
+          export default defineConfig({
+            base: './',
+            publicDir: false,
+            build: {
+              target: 'es2020',
+              assetsInlineLimit: 0,
+              outDir: 'clockwild-dist',
+              rollupOptions: {
+                input: fileURLToPath(new URL('./clockwild/index.html', import.meta.url))
+              }
+            }
+          });
+          EOF
+          npx vite build --config clockwild.deploy.config.mjs
+          test -f clockwild-dist/clockwild/index.html
+          cat > clockwild-dist/index.html <<'EOF'
+          <!doctype html><html lang="en"><meta charset="utf-8"><title>Enter Clockwild</title><script>location.replace('./clockwild/'+location.search+location.hash)</script><a href="./clockwild/">Enter Clockwild</a></html>
+          EOF
+          touch clockwild-dist/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: base/clockwild-dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
